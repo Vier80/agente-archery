@@ -1,0 +1,58 @@
+# Workflow "Agente Archery" - versione 1 (02/12/2026, scheda 68)
+# Va messo su GitHub nel repo agente-archery con "Add file -> Create new file",
+# nome: .github/workflows/archery.yml  (la cartella .github non si carica dal web).
+#
+# Parte a mano: Actions -> Agente Archery -> Run workflow.
+#   - dry_run = true  (predefinito) -> PROVA: legge l'API, non scrive su Notion, salva rapporto e CSV;
+#   - dry_run = false -> scrive in Notion solo gli incontri nuovi.
+# Il lancio automatico (cron-job.org) e l'avvio dell'ELO arriveranno nella sessione 3.
+name: Agente Archery
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Solo prova (non scrive su Notion)?"
+        type: choice
+        options: ["true", "false"]
+        default: "true"
+      solo_gara:
+        description: "Facoltativo: ID World Archery della gara (es. 24448) o un pezzo del nome (es. gwangju)"
+        default: ""
+      data_inizio:
+        description: "Prima data da leggere (AAAA-MM-GG)"
+        default: "2025-01-01"
+
+# un lancio alla volta: due lanci insieme potrebbero scrivere doppioni in Notion
+concurrency:
+  group: agente-archery
+  cancel-in-progress: false
+
+jobs:
+  agente:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Installa il necessario
+        run: pip install -r requirements.txt
+      - name: Legge l'API World Archery e scrive su Notion
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
+          DRY_RUN: ${{ inputs.dry_run || 'true' }}
+          SOLO_GARA: ${{ inputs.solo_gara }}
+          DATA_INIZIO: ${{ inputs.data_inizio || '2025-01-01' }}
+        run: python -u scrape_archery.py
+      - name: Conserva rapporto e CSV (scaricabili da "Artifacts")
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rapporto-archery
+          path: |
+            rapporto_archery.txt
+            prova_archery.csv
+          if-no-files-found: ignore
