@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """Agente Archery – incontri del tiro con l'arco (API World Archery) -> Notion (scheda 68)
 
-Versione 0.1 (02/12/2026, sessione 2)
+Versione 0.2 (03/12/2026, sessione 2)
 -------------------------------------
+Novità della 0.2 (dopo la prima prova su GitHub del 03/12/2026: 23 gare, 5.617 incontri)
+  - Si saltano le categorie tirate con un formato NON "target outdoor": ai World Games 2025 il ricurvo
+    era tiro di campagna (field: formati 12/148 e 14/151), con un tabellone diverso
+    (25 incontri e 2 "incongruenze" nel controllo dei tabelloni). Il formato di ogni categoria
+    arriva con gli incontri (campo "Format") e la sua disciplina con la chiamata COMPETITIONFORMATS.
+
 Legge dall'API ufficiale di World Archery
     https://api.worldarchery.org/v4/   (documentazione: https://api.worldarchery.org/v4/API/)
 gli scontri diretti (match play) delle gare senior OUTDOOR dal 1/1/2025 e li scrive nel database
@@ -51,7 +57,7 @@ import requests
 
 CARTELLA = Path(__file__).resolve().parent
 AVVIO = time.monotonic()
-VERSIONE = "0.1"
+VERSIONE = "0.2"
 
 # ====================================================================== IMPOSTAZIONI
 API = "https://api.worldarchery.org/v4"
@@ -73,7 +79,7 @@ DRY_RUN = os.getenv("DRY_RUN", "true").strip().lower() != "false"
 
 INTESTAZIONI = {
     # Ci presentiamo per quello che siamo: un piccolo agente non commerciale del progetto LA28.
-    "User-Agent": "LA28-agente-archery/0.1 (progetto personale non commerciale; github.com/vier80)",
+    "User-Agent": "LA28-agente-archery/0.2 (progetto personale non commerciale; github.com/vier80)",
     "Accept": "application/json",
 }
 NOTION_HEADERS = {
@@ -190,6 +196,27 @@ def scarica_json(percorso):
             time.sleep(PAUSA)
     richieste["errori"] += 1
     return None
+
+
+def carica_formati():
+    """Formati di gara che NON sono tiro con l'arco target outdoor (es. field, 3D, indoor).
+
+    COMPETITIONFORMATS dà per ogni coppia (FmtId, FmtSubId) la disciplina, es. "Outdoor Archery"
+    o "Field Archery". Attenzione: lo stesso FmtId può esistere in due discipline (es. 14),
+    quindi la chiave è la COPPIA. Se la chiamata non riesce, l'insieme resta vuoto (nessun filtro).
+    """
+    formati = scarica_json("/COMPETITIONFORMATS/?RBP=All")
+    if not formati:
+        log("ATTENZIONE: elenco dei formati non letto: le categorie field non verranno riconosciute.")
+        return set()
+    return {(str(f.get("FmtId")), str(f.get("FmtSubId"))) for f in formati
+            if "outdoor" not in (f.get("FmtDiscipline") or "").lower()}
+
+
+def formato_non_target(blocco, non_target):
+    """True se la categoria usa almeno un formato non outdoor (campo "Format" della risposta)."""
+    return any((str(f.get("FmtId")), str(f.get("FmtSubId"))) in non_target
+               for f in (blocco.get("Format") or []))
 
 
 def livello_di(gara):
@@ -427,6 +454,7 @@ COLONNE_CSV = ["ID univoco", "Torneo", "Livello", "Data", "Categoria", "Olimpica
                "Gender", "Fase", "Turno", "Player 1", "NOC 1", "ID WA 1", "Componenti 1", "Player 2",
                "NOC 2", "ID WA 2", "Componenti 2", "Score", "Set", "Shoot-off", "Decisione", "Fonte"]
 DECISIONI_GIOCATE = {"Set", "Totale", "Shoot-off"}     # tutto il resto è "a tavolino"
+saltate_field = []                                     # categorie saltate perché non target outdoor
 
 
 def scegli_gare(gare, inizio, oggi):
@@ -472,6 +500,7 @@ def esegui():
         except (RuntimeError, SystemExit) as e:
             log(f"(prova) Notion non letto: {e}")
 
+    non_target = carica_formati()
     gare = elenco_gare(inizio, oggi)
     log(f"Gare outdoor nell'API dal {inizio:%d/%m/%Y}: {len(gare)}")
     scelte, scartate = scegli_gare(gare, inizio, oggi)
@@ -479,6 +508,7 @@ def esegui():
         f"{' · filtro SOLO_GARA: ' + SOLO_GARA if SOLO_GARA else ''}\n")
 
     uscita, scarti, incoerenze = [], Counter(), []
+    saltate_field.clear()
     per_livello = defaultdict(lambda: [0, 0])
     scritte = errori = 0
     for g, liv in sorted(scelte, key=lambda x: (x[0].get("DFrom", ""), x[0].get("ID", 0))):
@@ -490,7 +520,11 @@ def esegui():
                 errori += 1
                 continue
             matches = []
-            for blocco in dati:                       # di solito un solo blocco {"Code", "Matches"}
+            for blocco in dati:                       # di solito un solo blocco {"Code", "Matches", "Format"}
+                if formato_non_target(blocco, non_target):
+                    # es. World Games 2025, ricurvo: tiro di campagna (field), non target
+                    saltate_field.append(f"{g.get('Name')} · {cat[2]}")
+                    continue
                 matches.extend(blocco.get("Matches") or [])
             incontri, sc = leggi_incontri(matches, g, liv, cat)
             scarti.update(sc)
@@ -541,6 +575,9 @@ def chiudi(uscita, scarti, incoerenze, per_livello, scritte, errori):
     log(f"  a tavolino: {sum(1 for i in uscita if i['Decisione'] not in DECISIONI_GIOCATE)} "
         f"(scritti, l'ELO li escluderà)")
     log(f"Posti del tabellone non scritti: {dict(scarti) or 'nessuno'}")
+    log(f"Categorie saltate perché non target outdoor (es. field): {len(saltate_field)}")
+    for c in saltate_field:
+        log(f"  · {c}")
     log(f"ID univoci ripetuti: {len(uscita) - len({i['ID univoco'] for i in uscita})} (deve essere 0)")
     log(f"Controllo dei tabelloni (vincitori ritrovati nel turno dopo): "
         f"{'tutto a posto' if not incoerenze else str(len(incoerenze)) + ' categorie con differenze'}")
